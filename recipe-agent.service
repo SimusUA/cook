@@ -1,0 +1,125 @@
+# ==============================================================================
+# ARTIFACT C: recipe-agent.service — Systemd Service Unit File
+# ==============================================================================
+# Purpose:
+#   Manages the Recipe & Inventory Agent as a system service on Debian/Ubuntu.
+#   Ensures the agent starts automatically on boot, restarts on failure, and
+#   runs isolated with proper security constraints.
+#
+# Installation:
+#   1. Copy this file to /etc/systemd/system/recipe-agent.service
+#   2. Create env file: /etc/recipe-agent/env with OPENAI_API_KEY=sk-...
+#   3. Run: systemctl daemon-reload
+#   4. Run: systemctl enable --now recipe-agent
+#
+# Monitoring:
+#   - Status: systemctl status recipe-agent
+#   - Logs:   journalctl -u recipe-agent -f
+# ==============================================================================
+
+[Unit]
+# ------------------------------------------------------------------------------
+# [Unit] Section — Defines service metadata and startup dependencies.
+# ------------------------------------------------------------------------------
+
+# Description shown in systemctl status and journal entries.
+Description=Recipe & Inventory RAG Agent — Fridge-to-Recipe Matching Service
+
+# Documentation link for operators investigating issues.
+Documentation=https://github.com/SimusUA/cook
+
+# Wait for network to be fully configured before starting.
+# This is critical because the agent needs outbound HTTPS to reach OpenAI API.
+# network-online.target ensures DNS resolution and routing are available.
+After=network-online.target
+
+# Explicitly declare the network dependency (stronger than After= alone).
+# Systemd will delay this service start until network is confirmed up.
+Wants=network-online.target
+
+[Service]
+# ------------------------------------------------------------------------------
+# [Service] Section — Defines how the service process is managed.
+# ------------------------------------------------------------------------------
+
+# Type=simple: The process started by ExecStart IS the service.
+# Systemd considers the service "started" immediately after exec.
+# This is the most efficient type for long-running Python scripts.
+Type=simple
+
+# Working directory: Set to app root so relative paths (if any) resolve correctly.
+WorkingDirectory=/opt/recipe-agent
+
+# ExecStart: The command to launch the agent.
+# Uses the venv Python interpreter directly — no need to "activate" the venv.
+# This is the recommended approach for systemd services using virtualenvs.
+ExecStart=/opt/recipe-agent/venv/bin/python3 /opt/recipe-agent/recipe_agent.py
+
+# Environment file: Contains sensitive variables (OPENAI_API_KEY) outside of
+# the service file itself. This prevents secrets from appearing in systemctl show.
+# Format: KEY=VALUE (one per line, no export keyword, no quotes around values).
+EnvironmentFile=/etc/recipe-agent/env
+
+# --- RESTART POLICY ---
+# Restart=always: Restart the service regardless of exit status.
+# This covers crashes, OOM kills, manual stops (except explicit systemctl stop),
+# and any other termination. Essential for 99.9% uptime target.
+Restart=always
+
+# RestartSec=5s: Wait 5 seconds between restart attempts.
+# This prevents tight crash loops that would overwhelm system resources and
+# burn through OpenAI API quota if the error is persistent.
+RestartSec=5s
+
+# StartLimitIntervalSec + StartLimitBurst: Rate-limit restarts.
+# Allow up to 10 restarts within a 300-second window. If exceeded, systemd
+# will stop attempting restarts (prevents infinite crash loops).
+# After the interval passes, restarts resume normally.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+# --- RESOURCE MANAGEMENT ---
+# StandardOutput/Error: Route all output to the systemd journal.
+# This provides centralized, queryable, rotated logging via journalctl.
+StandardOutput=journal
+StandardError=journal
+
+# SyslogIdentifier: Custom tag for journal entries (easier to filter).
+SyslogIdentifier=recipe-agent
+
+# TimeoutStopSec: Maximum time to wait for graceful shutdown.
+# If the process doesn't exit within 30s after SIGTERM, systemd sends SIGKILL.
+# 30s gives the agent time to complete any in-flight API calls.
+TimeoutStopSec=30
+
+# --- SECURITY HARDENING ---
+# Run as a dedicated system user instead of root (principle of least privilege).
+# Create this user with: useradd --system --no-create-home --shell /sbin/nologin recipe-agent
+# Then chown -R recipe-agent:recipe-agent /opt/recipe-agent/
+User=recipe-agent
+Group=recipe-agent
+
+# Prevent the service from gaining new privileges via setuid/setgid binaries.
+NoNewPrivileges=true
+
+# Make /tmp private to this service (isolates temp files from other processes).
+PrivateTmp=true
+
+# Restrict writable directories: Only /opt/recipe-agent/data needs write access.
+# Everything else is read-only, reducing attack surface if the process is compromised.
+ReadWritePaths=/opt/recipe-agent/data
+ReadOnlyPaths=/opt/recipe-agent/venv /opt/recipe-agent/recipe_agent.py
+
+# Protect system directories from modification.
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+# ------------------------------------------------------------------------------
+# [Install] Section — Defines how the service integrates with system targets.
+# ------------------------------------------------------------------------------
+
+# WantedBy=multi-user.target: Start this service when the system reaches
+# multi-user mode (normal boot without graphical desktop).
+# This is the standard target for server services.
+WantedBy=multi-user.target
